@@ -14,15 +14,19 @@ type CanvasImportPersistence = {
 };
 
 export type CanvasImportSaveStatus = "synced" | "pending";
+export type CanvasImportPlacement = Pick<CanvasNodeData, "parentId"> & Partial<Pick<CanvasNodeData, "position">>;
 
-export async function applyCanvasImport(nodes: CanvasNodeData[], connections: CanvasConnection[], persistence: CanvasImportPersistence): Promise<CanvasImportSaveStatus> {
+export async function applyCanvasImport(nodes: CanvasNodeData[], connections: CanvasConnection[], persistence: CanvasImportPersistence, placements?: ReadonlyMap<string, CanvasImportPlacement>): Promise<CanvasImportSaveStatus> {
     if (!persistence.canvasId.trim()) throw new Error(translate("canvasPage.importSave.openCanvasFirst"));
     const current = persistence.read();
     const nodeIds = new Set(current.nodes.map((node) => node.id));
     const connectionIds = new Set(current.connections.map((connection) => connection.id));
     persistence.write({
         nodes: [
-            ...current.nodes,
+            ...current.nodes.map((node) => {
+                const placement = placements?.get(node.id);
+                return placement ? { ...node, parentId: placement.parentId, position: placement.position || node.position } : node;
+            }),
             ...nodes
                 .filter((node) => {
                     if (nodeIds.has(node.id)) return false;

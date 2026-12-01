@@ -1,4 +1,4 @@
-import type { CanvasConnection } from "@/types/canvas";
+import type { CanvasConnection, StoryboardData, StoryboardRow } from "@/types/canvas";
 import { http } from "@/services/api/request";
 
 export type AdminLibTVSetting = {
@@ -27,10 +27,11 @@ export type LibTVImportWarning = { id?: string; message: string };
 
 export type LibTVImportNode = {
     id: string;
-    type: "image" | "video";
+    type: "image" | "video" | "text" | "frame" | "script";
     title: string;
     x: number;
     y: number;
+    parentId?: string;
     width: number;
     height: number;
     content: string;
@@ -42,6 +43,7 @@ export type LibTVImportNode = {
     mimeType?: string;
     status?: "idle" | "success" | "error";
     errorDetails?: string;
+    storyboard?: Pick<StoryboardData, "referenceNodeIds"> & { rows: (Partial<StoryboardRow> & Pick<StoryboardRow, "shotNumber">)[] };
     metadata: {
         provider: "libtv";
         projectUuid: string;

@@ -2,9 +2,9 @@ import { App, Button, Input, Modal, Tag } from "antd";
 import { CircleAlert, ExternalLink, Import, LoaderCircle } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
-import { buildLibTVImagePreviewUrl, buildLibTVVideoPreviewUrl, buildLibTVVideoSourceUrl, formatLibTVBatchTime, parseLibTVProjectUUID } from "@/lib/canvas/libtv-import";
+import { buildLibTVImportPlan, formatLibTVBatchTime, parseLibTVProjectUUID, type LibTVNodePlacement } from "@/lib/canvas/libtv-import";
 import { importLibTVCanvas, type LibTVImportResult } from "@/services/api/libtv";
-import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
+import type { CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
 import type { CanvasImportSaveStatus } from "../canvas-import-save";
 
 type Props = {
@@ -12,45 +12,18 @@ type Props = {
     projectId: string;
     viewport: ViewportTransform;
     viewportSize: { width: number; height: number };
+    currentNodes: CanvasNodeData[];
+    currentConnections: CanvasConnection[];
     onClose: () => void;
-    onApply: (nodes: CanvasNodeData[], connections: CanvasConnection[]) => Promise<CanvasImportSaveStatus>;
+    onApply: (nodes: CanvasNodeData[], connections: CanvasConnection[], placements: ReadonlyMap<string, LibTVNodePlacement>) => Promise<CanvasImportSaveStatus>;
 };
 
-function buildCanvasNodes(result: LibTVImportResult, viewport: ViewportTransform, viewportSize: { width: number; height: number }) {
-    const minX = Math.min(...result.nodes.map((node) => node.x));
-    const minY = Math.min(...result.nodes.map((node) => node.y));
-    const maxX = Math.max(...result.nodes.map((node) => node.x + node.width));
-    const maxY = Math.max(...result.nodes.map((node) => node.y + node.height));
-    const offsetX = (viewportSize.width / 2 - viewport.x) / viewport.k - (minX + maxX) / 2;
-    const offsetY = (viewportSize.height / 2 - viewport.y) / viewport.k - (minY + maxY) / 2;
-    return result.nodes.map<CanvasNodeData>((node) => ({
-        id: node.id,
-        type: node.type === "video" ? CanvasNodeType.Video : CanvasNodeType.Image,
-        title: node.title,
-        position: { x: node.x + offsetX, y: node.y + offsetY },
-        width: node.width,
-        height: node.height,
-        metadata: {
-            content: node.type === "video" ? buildLibTVVideoSourceUrl(node.content) : node.content,
-            previewContent: node.type === "image" ? buildLibTVImagePreviewUrl(node.content) : buildLibTVVideoPreviewUrl(node.content) || undefined,
-            prompt: node.prompt,
-            model: node.model,
-            status: node.status || "idle",
-            errorDetails: node.errorDetails,
-            naturalWidth: node.naturalWidth,
-            naturalHeight: node.naturalHeight,
-            durationMs: node.durationMs,
-            mimeType: node.mimeType,
-            importSource: node.metadata,
-        },
-    }));
-}
-
-export function LibTVImportDialog({ open, projectId, viewport, viewportSize, onClose, onApply }: Props) {
+export function LibTVImportDialog({ open, projectId, viewport, viewportSize, currentNodes, currentConnections, onClose, onApply }: Props) {
     const { message } = App.useApp();
     const [value, setValue] = useState("");
     const [loading, setLoading] = useState(false);
     const [result, setResult] = useState<LibTVImportResult | null>(null);
+    const plan = useMemo(() => result && buildLibTVImportPlan(result, { nodes: currentNodes, connections: currentConnections }, viewport, viewportSize), [result, currentNodes, currentConnections, viewport, viewportSize]);
     const [saveStarted, setSaveStarted] = useState(false);
     const applyingRef = useRef(false);
     const uuid = useMemo(() => parseLibTVProjectUUID(value), [value]);
@@ -89,17 +62,17 @@ export function LibTVImportDialog({ open, projectId, viewport, viewportSize, onC
     };
 
     const apply = async () => {
-        if (!result || applyingRef.current) return;
+        if (!plan || applyingRef.current) return;
         applyingRef.current = true;
         setSaveStarted(true);
         setLoading(true);
         try {
-            const status = await onApply(buildCanvasNodes(result, viewport, viewportSize), result.connections);
+            const status = await onApply(plan.nodes, plan.connections, plan.placements);
             reset();
             onClose();
-            const summary = `${result.importedNodeCount} 个节点和 ${result.importedConnectionCount} 条连接`;
+            const summary = plan.nodes.length || plan.connections.length ? `${plan.nodes.length} 个节点和 ${plan.connections.length} 条连线` : "导入内容";
             if (status === "pending") message.warning(`已在本机保存 ${summary}，正在后台同步`);
-            else message.success(`已导入 ${summary}并保存到云端`);
+            else message.success(`已保存 ${summary}到云端`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存导入结果失败");
         } finally {
@@ -121,7 +94,7 @@ export function LibTVImportDialog({ open, projectId, viewport, viewportSize, onC
                         <Button key="close" onClick={close}>
                             关闭
                         </Button>,
-                        <Button key="apply" type="primary" icon={<Import className="size-4" />} loading={loading} onClick={() => void apply()}>
+                        <Button key="apply" type="primary" icon={<Import className="size-4" />} loading={loading} disabled={!saveStarted && !plan?.nodes.length && !plan?.connections.length && !plan?.placements.size} onClick={() => void apply()}>
                             {saveStarted ? "重试保存" : "确认导入"}
                         </Button>,
                     ]
@@ -149,19 +122,21 @@ export function LibTVImportDialog({ open, projectId, viewport, viewportSize, onC
                         正在读取 LibTV 画布…
                     </div>
                 ) : null}
-                {result ? (
+                {result && plan ? (
                     <div className="space-y-3">
                         <div className="rounded-xl p-4" style={{ background: "var(--library-surface)" }}>
                             <div className="flex flex-wrap items-start justify-between gap-3">
                                 <div>
                                     <div className="text-sm font-semibold">{result.projectName || "LibTV 画布"}</div>
                                     <div className="mt-1 text-sm text-foreground/60">
-                                        可导入 {result.importedNodeCount} 个节点 · {result.importedConnectionCount} 条连线
+                                        可导入 {plan.nodes.length} 个节点 · {plan.connections.length} 条连线
                                     </div>
                                 </div>
                                 <Tag color="blue">批次：{formatLibTVBatchTime(result.batchCreatedAt)}</Tag>
                             </div>
-                            <div className="mt-3 text-xs leading-5 text-foreground/50">节点会保留相对位置，并整体放到当前可视区域中心。</div>
+                            <div className="mt-3 text-xs leading-5 text-foreground/50">
+                                {plan.reusedCount ? `复用画布内已有的 ${plan.reusedCount} 个节点${plan.placements.size ? `，恢复 ${plan.placements.size} 个节点的分组` : ""}。` : "节点会保留相对位置，并整体放到当前可视区域中心。"}
+                            </div>
                         </div>
                         {result.skippedNodes.length || result.skippedConnections.length || result.multiResultNodeCount || result.staleNodeCount || result.reusedFailedNodeCount || result.placeholderNodeCount || result.convertedSpecialCount ? (
                             <div className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs leading-5 text-foreground/60" style={{ background: "var(--surface-hover)" }}>
@@ -176,6 +151,16 @@ export function LibTVImportDialog({ open, projectId, viewport, viewportSize, onC
                                     {result.staleNodeCount ? <div>{result.staleNodeCount} 个过期标记节点仍保留现有结果。</div> : null}
                                 </div>
                             </div>
+                        ) : null}
+                        {result.warnings.length ? (
+                            <details className="text-xs leading-5 text-foreground/60">
+                                <summary>导入提示（{result.warnings.length}）</summary>
+                                <ul className="mt-1 max-h-36 list-disc overflow-auto pl-4">
+                                    {result.warnings.map((warning) => (
+                                        <li key={`${warning.id}-${warning.message}`}>{warning.message}</li>
+                                    ))}
+                                </ul>
+                            </details>
                         ) : null}
                         <div className="flex flex-wrap gap-2">
                             <Tag>{saveStarted ? "保存未完成，导入内容仍保留" : "等待确认导入"}</Tag>

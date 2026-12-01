@@ -761,6 +761,8 @@ Token 报价的 `estimated` 为 `true`，`quantity` 是预留 Token 数。`inten
 
 平移和缩放只持久化浏览器视口，不生成远端 operations。保存日志记录请求/链路 ID、画布/用户 ID、版本、节点数量变化及 HTTP 状态；operations 拒绝时额外记录 `canvas operations rejected`，区分请求解析和业务写入阶段，包含业务错误原因及 JSON 字段类型/位置等安全诊断，不记录正文、字段值、提示词、媒体 URL 或凭据。空白创建示例和日志字段见[画布 operations 同步协议](./canvas-operations-sync)。
 
+`POST /api/canvas-projects/:id/import/libtv` 预览第三方画布，支持图片、视频、文本、分组框和脚本节点。分组成员携带 `parentId`，脚本节点携带 `storyboard.rows` 和 `storyboard.referenceNodeIds`，其中引用均指向预览返回的节点 ID。确认导入时，客户端按来源画布和节点 ID 复用已导入节点，将引用重映射到现有节点，再通过 operations 保存缺失内容。
+
 operations 的结构化配额在提交事务内实时统计账号的素材/画布数量和 JSON 字节数，不为画布保存扫描任务正文及 API 请求/响应日志。接口请求、响应、容量上限及错误语义均不变；性能排查应分别记录成功写入、同请求重放和冲突请求的耗时，冲突请求提前退出不能代表完整提交耗时。
 
 ## 推广中心

@@ -33,6 +33,9 @@ func adaptLibTVDetail(detail *libTVDetail) (*LibTVImportResult, error) {
 	}
 	mapping := make(map[string]string, len(detail.NodeList))
 	seenNodeKeys := make(map[string]struct{}, len(detail.NodeList))
+	sourceNodes := make(map[string]LibTVCanvasNode, len(detail.NodeList))
+	parents := make(map[string]string)
+	scripts := make(map[string]libTVScriptData)
 	for _, raw := range detail.NodeList {
 		nodeKey := strings.TrimSpace(raw.NodeKey)
 		if nodeKey == "" {
@@ -56,10 +59,16 @@ func adaptLibTVDetail(detail *libTVDetail) (*LibTVImportResult, error) {
 		}
 		sourceType := strings.ToLower(strings.TrimSpace(data.Type))
 		kind := sourceType
-		if sourceType == "material-style" {
+		switch sourceType {
+		case "image", "video", "text":
+		case "group":
+			kind = "frame"
+		case "script-v2":
+			kind = "script"
+		case "material-style":
 			// 风格素材没有普通生成 URL，但有可复用封面时可以降级为宿主图片参考节点。
 			kind = "image"
-		} else if kind != "image" && kind != "video" {
+		default:
 			result.SkippedNodes = append(result.SkippedNodes, LibTVImportIssue{ID: nodeKey, Name: raw.Name, Reason: "暂不支持的节点类型"})
 			continue
 		}
@@ -85,7 +94,7 @@ func adaptLibTVDetail(detail *libTVDetail) (*LibTVImportResult, error) {
 		item := LibTVCanvasNode{
 			ID:      "libtv-" + batchID + "-" + nodeKey,
 			Type:    kind,
-			Title:   strings.TrimSpace(raw.Name),
+			Title:   kernel.FirstNonEmpty(data.Title, raw.Name, data.Name),
 			X:       x,
 			Y:       y,
 			Width:   width,
@@ -115,24 +124,37 @@ func adaptLibTVDetail(detail *libTVDetail) (*LibTVImportResult, error) {
 				item.DurationMs = int64(math.Round(resource.DurationSec * 1000))
 			}
 		}
-		item.MimeType = inferMediaMime(kind, mediaURL)
-		if mediaURL == "" {
-			result.PlaceholderNodeCount++
-			if taskStatus == 3 {
+		switch kind {
+		case "text":
+			item.Content = libTVTextContent(data.Content)
+		case "script":
+			item.Content = data.OriginalStoryText
+			item.Prompt = kernel.FirstNonEmpty(data.StyleDescription, item.Prompt)
+			scripts[item.ID] = data.libTVScriptData
+		case "image", "video":
+			item.MimeType = inferMediaMime(kind, mediaURL)
+			switch {
+			case mediaURL == "" && taskStatus == 3:
+				result.PlaceholderNodeCount++
 				// 没有历史结果的失败节点仍保留拓扑，并以失败占位状态呈现。
 				item.Status = "error"
 				item.ErrorDetails = kernel.FirstNonEmpty(data.TaskInfo.FailedReason, raw.TaskInfo.FailedReason, "LibTV 生成任务失败")
-			} else {
+			case mediaURL == "":
+				result.PlaceholderNodeCount++
 				item.Status = "idle"
-			}
-		} else {
-			item.Status = "success"
-			if taskStatus == 3 {
-				// 最近一次任务失败不应覆盖节点中仍可用的历史资源。
-				result.ReusedFailedNodeCount++
+			default:
+				item.Status = "success"
+				if taskStatus == 3 {
+					// 最近一次任务失败不应覆盖节点中仍可用的历史资源。
+					result.ReusedFailedNodeCount++
+				}
 			}
 		}
 		mapping[nodeKey] = item.ID
+		sourceNodes[item.ID] = item
+		if parent := strings.TrimSpace(raw.ParentID); parent != "" {
+			parents[item.ID] = parent
+		}
 		result.Nodes = append(result.Nodes, item)
 		if sourceType == "material-style" {
 			result.ConvertedSpecialCount++
@@ -147,6 +169,25 @@ func adaptLibTVDetail(detail *libTVDetail) (*LibTVImportResult, error) {
 		if data.IsStale || raw.IsStale {
 			result.StaleNodeCount++
 			result.Warnings = append(result.Warnings, LibTVImportWarning{ID: nodeKey, Message: fmt.Sprintf("节点“%s”已标记为过期，但现有资源仍已导入。", item.Title)})
+		}
+	}
+
+	for i := range result.Nodes {
+		node := &result.Nodes[i]
+		if parent := parents[node.ID]; parent != "" {
+			if !libTVPlaceInFrame(node, parent, mapping, parents, sourceNodes) {
+				result.Warnings = append(result.Warnings, LibTVImportWarning{ID: node.Metadata.NodeKey, Message: fmt.Sprintf("节点“%s”的父分组无效，已放在画布上。", node.Title)})
+			}
+		}
+		if script, ok := scripts[node.ID]; ok {
+			var missingRefs int
+			node.Storyboard, missingRefs = adaptLibTVStoryboard(script, mapping)
+			switch {
+			case script.Rows == nil:
+				result.Warnings = append(result.Warnings, LibTVImportWarning{ID: node.Metadata.NodeKey, Message: fmt.Sprintf("脚本“%s”的分镜详情未返回。", node.Title)})
+			case missingRefs > 0:
+				result.Warnings = append(result.Warnings, LibTVImportWarning{ID: node.Metadata.NodeKey, Message: fmt.Sprintf("脚本“%s”有 %d 个素材引用未匹配到画布节点。", node.Title, missingRefs)})
+			}
 		}
 	}
 
@@ -176,6 +217,37 @@ func adaptLibTVDetail(detail *libTVDetail) (*LibTVImportResult, error) {
 		return nil, errors.New("LibTV 画布没有可导入的有效节点")
 	}
 	return result, nil
+}
+
+// LibTV stores child positions relative to their group; 影策 stores canvas coordinates.
+func libTVPlaceInFrame(node *LibTVCanvasNode, parent string, mapping, parents map[string]string, sourceNodes map[string]LibTVCanvasNode) bool {
+	parentID := mapping[parent]
+	x, y := node.X, node.Y
+	seen := map[string]bool{node.ID: true}
+	for parent != "" {
+		id := mapping[parent]
+		frame, ok := sourceNodes[id]
+		if !ok || frame.Type != "frame" || seen[id] {
+			return false
+		}
+		seen[id] = true
+		x, y = x+frame.X, y+frame.Y
+		parent = parents[id]
+	}
+	node.ParentID, node.X, node.Y = parentID, x, y
+	return true
+}
+
+func libTVTextContent(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
+	}
+	var texts []string
+	if json.Unmarshal(raw, &texts) == nil {
+		return strings.Join(texts, "\n\n")
+	}
+	return ""
 }
 
 func mapString(values map[string]any, key string) string {

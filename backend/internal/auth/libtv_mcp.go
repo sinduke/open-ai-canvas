@@ -101,7 +101,53 @@ func (s *Service) fetchLibTVProjectDetailWithToken(projectUUID string, forceRefr
 	if strings.TrimSpace(detail.ProjectMeta.UUID) == "" {
 		detail.ProjectMeta.UUID = projectUUID
 	}
+	if scriptTool, ok := tools["read_script_v2"]; ok {
+		if err := session.readMissingLibTVScripts(detail, scriptTool); err != nil {
+			return nil, err
+		}
+	}
 	return detail, nil
+}
+
+// The full graph normally contains storyboard rows and assets. The script tool
+// supplies omitted details. An explicitly empty storyboard is valid.
+func (session *libTVMCPSession) readMissingLibTVScripts(detail *libTVDetail, tool mcpTool) error {
+	for i := range detail.NodeList {
+		node := &detail.NodeList[i]
+		var data libTVNodeData
+		if json.Unmarshal([]byte(node.Data), &data) != nil || !strings.EqualFold(data.Type, "script-v2") {
+			continue
+		}
+		if data.Rows != nil && (len(data.Rows) == 0 || data.Assets != nil) {
+			continue
+		}
+		args := libTVMCPToolArgs(tool, detail.ProjectMeta.UUID)
+		args["node"] = node.NodeKey
+		body, err := session.callTool(tool.Name, args)
+		if isLibTVUnauthorized(err) {
+			return err
+		}
+		if err != nil {
+			continue
+		}
+		payload := extractMCPStructuredPayload(body)
+		if id := stringFromAny(payload["scriptNodeId"]); id != "" && id != node.NodeKey {
+			continue
+		}
+		if id := stringFromAny(payload["projectId"]); id != "" && id != detail.ProjectMeta.UUID {
+			continue
+		}
+		fields := mapFromAny(node.Data)
+		for _, key := range []string{"rows", "assets"} {
+			if value := payload[key]; value != nil {
+				fields[key] = value
+			}
+		}
+		if encoded, err := json.Marshal(fields); err == nil {
+			node.Data = string(encoded)
+		}
+	}
+	return nil
 }
 
 func (s *Service) lookupLibTVAccount(accessToken string) (string, string) {
@@ -475,6 +521,7 @@ func normalizeLibTVRawNode(item any) (libTVRawNode, bool) {
 	var raw libTVRawNode
 	raw.NodeKey = kernel.FirstNonEmpty(stringFromAny(object["nodeKey"]), stringFromAny(object["node_key"]), stringFromAny(object["id"]), stringFromAny(object["key"]))
 	raw.Name = kernel.FirstNonEmpty(stringFromAny(object["name"]), stringFromAny(object["title"]))
+	raw.ParentID = kernel.FirstNonEmpty(stringFromAny(object["parentId"]), stringFromAny(object["parent_id"]), stringFromAny(object["parentNode"]))
 	raw.IsStale = boolValue(object["isStale"]) || boolValue(object["is_stale"])
 	if task := firstMap(object, "taskInfo", "task_info"); task != nil {
 		raw.TaskInfo.Status = intFromAny(task["status"])
@@ -496,7 +543,7 @@ func normalizeLibTVRawNode(item any) (libTVRawNode, bool) {
 		}
 	default:
 		synthesized := map[string]any{}
-		for _, key := range []string{"type", "url", "coverUrl", "cover_url", "params", "styleAssetUuid", "styleVersionUuid", "styleName", "taskInfo", "isStale", "_resourceMeta", "resourceMeta"} {
+		for _, key := range []string{"type", "name", "title", "content", "rows", "assets", "originalStoryText", "styleDescription", "url", "coverUrl", "cover_url", "params", "styleAssetUuid", "styleVersionUuid", "styleName", "taskInfo", "isStale", "_resourceMeta", "resourceMeta"} {
 			if value, ok := object[key]; ok {
 				synthesized[canonicalLibTVNodeDataKey(key)] = value
 			}

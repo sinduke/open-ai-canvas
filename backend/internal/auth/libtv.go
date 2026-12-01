@@ -101,6 +101,7 @@ type LibTVCanvasNode struct {
 	Title         string              `json:"title"`
 	X             float64             `json:"x"`
 	Y             float64             `json:"y"`
+	ParentID      string              `json:"parentId,omitempty"`
 	Width         float64             `json:"width"`
 	Height        float64             `json:"height"`
 	Content       string              `json:"content"`
@@ -113,6 +114,7 @@ type LibTVCanvasNode struct {
 	Status        string              `json:"status,omitempty"`
 	ErrorDetails  string              `json:"errorDetails,omitempty"`
 	Metadata      LibTVImportMetadata `json:"metadata"`
+	Storyboard    *libTVStoryboard    `json:"storyboard,omitempty"`
 }
 
 type LibTVImportMetadata struct {
@@ -162,6 +164,7 @@ type libTVRawNode struct {
 	NodeKey  string `json:"nodeKey"`
 	Name     string `json:"name"`
 	Data     string `json:"data"`
+	ParentID string `json:"parentId"`
 	Position struct {
 		X string `json:"positionX"`
 		Y string `json:"positionY"`
@@ -184,14 +187,18 @@ type libTVRawConnection struct {
 }
 
 type libTVNodeData struct {
-	Type             string         `json:"type"`
-	URL              []string       `json:"url"`
-	CoverURL         string         `json:"coverUrl"`
-	StyleAssetUUID   string         `json:"styleAssetUuid"`
-	StyleVersionUUID string         `json:"styleVersionUuid"`
-	StyleName        string         `json:"styleName"`
-	Params           map[string]any `json:"params"`
-	TaskInfo         struct {
+	Type             string          `json:"type"`
+	Name             string          `json:"name"`
+	Title            string          `json:"title"`
+	Content          json.RawMessage `json:"content"`
+	URL              []string        `json:"url"`
+	CoverURL         string          `json:"coverUrl"`
+	StyleAssetUUID   string          `json:"styleAssetUuid"`
+	StyleVersionUUID string          `json:"styleVersionUuid"`
+	StyleName        string          `json:"styleName"`
+	Params           map[string]any  `json:"params"`
+	libTVScriptData
+	TaskInfo struct {
 		Status       int    `json:"status"`
 		FailedReason string `json:"failedReason"`
 	} `json:"taskInfo"`

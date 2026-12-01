@@ -1,6 +1,96 @@
 import { describe, expect, test } from "bun:test";
 
-import { buildLibTVImagePreviewUrl, buildLibTVVideoPreviewUrl, buildLibTVVideoSourceUrl, formatLibTVBatchTime, parseLibTVProjectUUID } from "../src/lib/canvas/libtv-import";
+import { buildLibTVImagePreviewUrl, buildLibTVImportPlan, buildLibTVVideoPreviewUrl, buildLibTVVideoSourceUrl, formatLibTVBatchTime, parseLibTVProjectUUID } from "../src/lib/canvas/libtv-import";
+import type { LibTVImportNode, LibTVImportResult } from "../src/services/api/libtv";
+import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
+
+test("repairs a previous media-only import and remaps its storyboard and edges without new media", () => {
+    const source = (nodeKey: string, batchId = "new"): LibTVImportNode["metadata"] => ({ provider: "libtv", projectUuid: "project-a", nodeKey, batchId });
+    const sourceNode = (key: string, type: LibTVImportNode["type"], x: number, y: number, extra: Partial<LibTVImportNode> = {}): LibTVImportNode => ({
+        id: "libtv-new-" + key,
+        type,
+        title: key,
+        x,
+        y,
+        width: 100,
+        height: 100,
+        content: "",
+        metadata: source(key),
+        ...extra,
+    });
+    const sourceNodes = [
+        sourceNode("frame", "frame", 60, 80),
+        sourceNode("image", "image", 70, 95, { parentId: "libtv-new-frame" }),
+        sourceNode("video", "video", 0, 0),
+        sourceNode("text", "text", 0, 300, { content: "**稿件**" }),
+        sourceNode("script", "script", 300, 0, {
+            storyboard: {
+                referenceNodeIds: ["libtv-new-image"],
+                rows: [{ shotNumber: 1, durationSeconds: 12, assetBindings: [{ nodeId: "libtv-new-image", role: "prop", priority: 1 }] }],
+            },
+        }),
+    ];
+    const result: LibTVImportResult = {
+        batchId: "new",
+        batchCreatedAt: "",
+        projectUuid: "project-a",
+        projectName: "",
+        nodes: sourceNodes,
+        connections: [
+            { id: "libtv-new-image-video", fromNodeId: "libtv-new-image", toNodeId: "libtv-new-video" },
+            { id: "libtv-new-text-video", fromNodeId: "libtv-new-text", toNodeId: "libtv-new-video" },
+        ],
+        importedNodeCount: 5,
+        importedConnectionCount: 2,
+        skippedNodes: [],
+        skippedConnections: [],
+        warnings: [],
+        multiResultNodeCount: 0,
+        staleNodeCount: 0,
+        reusedFailedNodeCount: 0,
+        placeholderNodeCount: 0,
+        convertedSpecialCount: 0,
+    };
+    const oldImage: CanvasNodeData = {
+        id: "libtv-old-image",
+        type: CanvasNodeType.Image,
+        title: "edited",
+        position: { x: 110, y: 215 },
+        width: 100,
+        height: 100,
+        metadata: { importSource: source("image", "old"), assetId: "existing-asset" },
+    };
+    const oldVideo: CanvasNodeData = {
+        id: "libtv-old-video",
+        type: CanvasNodeType.Video,
+        title: "video",
+        position: { x: 100, y: 200 },
+        width: 100,
+        height: 100,
+        metadata: { importSource: source("video", "old") },
+    };
+    const current = {
+        nodes: [oldImage, oldVideo],
+        connections: [{ id: "libtv-old-image-video", fromNodeId: oldImage.id, toNodeId: oldVideo.id }],
+    };
+    const viewport = { x: 0, y: 0, k: 1 };
+    const size = { width: 600, height: 400 };
+    const plan = buildLibTVImportPlan(result, current, viewport, size);
+    expect(plan.reusedCount).toBe(2);
+    expect(plan.nodes.map((node) => node.type)).toEqual([CanvasNodeType.Frame, CanvasNodeType.Text, CanvasNodeType.Script]);
+    expect(plan.nodes[1].metadata?.content).toBe("**稿件**");
+    expect(plan.placements.get(oldImage.id)).toEqual({ parentId: "libtv-new-frame", position: { x: 170, y: 295 } });
+    expect(plan.nodes[2].metadata?.storyboard?.referenceNodeIds).toEqual([oldImage.id]);
+    expect(plan.nodes[2].metadata?.storyboard?.rows[0].assetBindings[0].nodeId).toBe(oldImage.id);
+    expect(plan.connections).toEqual([{ id: "libtv-new-text-video", fromNodeId: "libtv-new-text", toNodeId: oldVideo.id }]);
+
+    const repaired = { nodes: [{ ...oldImage, ...plan.placements.get(oldImage.id) }, oldVideo, ...plan.nodes], connections: [...current.connections, ...plan.connections] };
+    const retry = buildLibTVImportPlan({ ...result, batchId: "another", connections: result.connections.map((edge) => ({ ...edge, id: edge.id.replace("libtv-new-", "libtv-another-") })) }, repaired, viewport, size);
+    expect(retry.nodes).toHaveLength(0);
+    expect(retry.connections).toHaveLength(0);
+    expect(retry.placements.size).toBe(0);
+    expect(repaired.nodes[0].metadata?.assetId).toBe("existing-asset");
+});
 
 describe("LibTV canvas import helpers", () => {
     test("extracts projectId from LibTV share links", () => {

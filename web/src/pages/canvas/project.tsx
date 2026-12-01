@@ -177,7 +177,7 @@ import { useCanvasMediaTools } from "./use-canvas-media-tools";
 import { useCanvasNodeEditor } from "./use-canvas-node-editor";
 import { useCanvasNodeOperations } from "./use-canvas-node-operations";
 import { useCanvasProjectLifecycle } from "./use-canvas-project-lifecycle";
-import { applyCanvasImport } from "./canvas-import-save";
+import { applyCanvasImport, type CanvasImportPlacement } from "./canvas-import-save";
 import { waitForCanvasSync } from "@/lib/canvas/sync-recovery";
 import { useCanvasRenderModel } from "./use-canvas-render-model";
 import { useCanvasSelectionController } from "./use-canvas-selection-controller";
@@ -516,22 +516,27 @@ function CanvasViewportPage() {
         [agentMentionReferences, message, openAgent],
     );
     const applyImportedCanvas = useCallback(
-        async (importedNodes: CanvasNodeData[], importedConnections: CanvasConnection[]) => {
-            return applyCanvasImport(importedNodes, importedConnections, {
-                canvasId: projectId,
-                read: () => ({ nodes: nodesRef.current, connections: connectionsRef.current }),
-                write: ({ nodes, connections }) => {
-                    nodesRef.current = nodes;
-                    connectionsRef.current = connections;
-                    setNodes(nodes);
-                    setConnections(connections);
+        async (importedNodes: CanvasNodeData[], importedConnections: CanvasConnection[], placements?: ReadonlyMap<string, CanvasImportPlacement>) => {
+            return applyCanvasImport(
+                importedNodes,
+                importedConnections,
+                {
+                    canvasId: projectId,
+                    read: () => ({ nodes: nodesRef.current, connections: connectionsRef.current }),
+                    write: ({ nodes, connections }) => {
+                        nodesRef.current = nodes;
+                        connectionsRef.current = connections;
+                        setNodes(nodes);
+                        setConnections(connections);
+                    },
+                    persistLocal: async () => {
+                        await persistLocalEdits();
+                        await waitForCanvasSync(flushAssetStorePersistence());
+                    },
+                    syncRemote: () => saveRemoteUserDataNow(projectId),
                 },
-                persistLocal: async () => {
-                    await persistLocalEdits();
-                    await waitForCanvasSync(flushAssetStorePersistence());
-                },
-                syncRemote: () => saveRemoteUserDataNow(projectId),
-            });
+                placements,
+            );
         },
         [persistLocalEdits, projectId, setConnections, setNodes],
     );
@@ -3052,7 +3057,17 @@ function CanvasViewportPage() {
                             {!workspaceTeamId && <CanvasShareModal projectId={projectId} open={shareModalOpen} onClose={() => setShareModalOpen(false)} beforeCreate={saveCanvasProject} />}
                             {libTVImportOpen ? (
                                 <Suspense fallback={null}>
-                                    <LibTVImportDialog key={projectId} open projectId={projectId} viewport={viewport} viewportSize={size} onClose={() => setLibTVImportOpen(false)} onApply={applyImportedCanvas} />
+                                    <LibTVImportDialog
+                                        key={projectId}
+                                        open
+                                        projectId={projectId}
+                                        viewport={viewport}
+                                        viewportSize={size}
+                                        currentNodes={nodes}
+                                        currentConnections={connections}
+                                        onClose={() => setLibTVImportOpen(false)}
+                                        onApply={applyImportedCanvas}
+                                    />
                                 </Suspense>
                             ) : null}
                             {tapNowImportOpen ? (
