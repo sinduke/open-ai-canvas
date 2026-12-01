@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -139,18 +140,19 @@ func TestCanvasOperationsHTTPFailureDiagnostics(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 	for _, test := range []struct {
-		name  string
-		body  string
-		stage string
-		field string
-		want  string
+		name   string
+		body   string
+		stage  string
+		fields []string
+		want   string
 	}{
-		{"incomplete JSON", `{"mutationId":"rejected","operations":[`, "decode_request", "", "JSON 请求不完整"},
-		{"invalid JSON", `{"mutationId":"private-sentinel","operations":]}`, "decode_request", "", "JSON 语法错误"},
-		{"invalid patch type", `{"mutationId":"rejected","operations":[{"type":"create_canvas","patch":"private-sentinel"}]}`, "decode_request", "operations.patch", "JSON 字段类型不匹配"},
-		{"unknown create field", `{"mutationId":"rejected","editProofs":[{"nodeId":"node","sessionId":"window","token":"private-sentinel"}],"operations":[{"type":"create_canvas","patch":{"title":"private-sentinel","unknownField":true}}]}`, "apply_operations", "", "unknownField"},
-		{"invalid projectId type", `{"mutationId":"rejected","operations":[{"type":"create_canvas","patch":{"title":"private-sentinel","projectId":{"apiKey":"private-sentinel"}}}]}`, "apply_operations", "projectId", "JSON 字段类型不匹配"},
-		{"oversized JSON", `{"mutationId":"rejected","operations":[],"padding":"` + strings.Repeat("x", 5<<20) + `"}`, "decode_request", "", "画布操作请求超过大小限制"},
+		{"incomplete JSON", `{"mutationId":"rejected","operations":[`, "decode_request", []string{""}, "JSON 请求不完整"},
+		{"invalid JSON", `{"mutationId":"private-sentinel","operations":]}`, "decode_request", []string{""}, "JSON 语法错误"},
+		// Go's JSON decoder can include the array index in a type error's field path.
+		{"invalid patch type", `{"mutationId":"rejected","operations":[{"type":"create_canvas","patch":"private-sentinel"}]}`, "decode_request", []string{"operations.patch", "operations.0.patch"}, "JSON 字段类型不匹配"},
+		{"unknown create field", `{"mutationId":"private-sentinel","editProofs":[{"nodeId":"node","sessionId":"window","token":"private-sentinel"}],"operations":[{"type":"create_canvas","patch":{"title":"private-sentinel","unknownField":true}}]}`, "apply_operations", []string{""}, "unknownField"},
+		{"invalid projectId type", `{"mutationId":"rejected","operations":[{"type":"create_canvas","patch":{"title":"private-sentinel","projectId":{"apiKey":"private-sentinel"}}}]}`, "apply_operations", []string{"projectId"}, "JSON 字段类型不匹配"},
+		{"oversized JSON", `{"mutationId":"rejected","operations":[],"padding":"` + strings.Repeat("x", 5<<20) + `"}`, "decode_request", []string{""}, "画布操作请求超过大小限制"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			logs.Reset()
@@ -175,7 +177,7 @@ func TestCanvasOperationsHTTPFailureDiagnostics(t *testing.T) {
 			if err := json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &entry); err != nil {
 				t.Fatalf("missing structured rejection log: %v: %s", err, logs.String())
 			}
-			if entry.Message != "canvas operations rejected" || entry.Stage != test.stage || entry.CanvasID != "rejected" || entry.Status != http.StatusBadRequest || entry.Field != test.field || !strings.Contains(entry.Error, test.want) {
+			if entry.Message != "canvas operations rejected" || entry.Stage != test.stage || entry.CanvasID != "rejected" || entry.Status != http.StatusBadRequest || !slices.Contains(test.fields, entry.Field) || !strings.Contains(entry.Error, test.want) {
 				t.Fatalf("incomplete rejection diagnostics: %+v", entry)
 			}
 			if entry.RequestID == "" || entry.RequestID != out.Header().Get("X-Request-ID") {

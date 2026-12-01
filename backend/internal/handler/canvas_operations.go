@@ -41,7 +41,7 @@ func logCanvasOperationsFailure(c *gin.Context, stage string, req *service.Canva
 		attrs = append(attrs, slog.String("request_id", requestID))
 	}
 	if req != nil {
-		attrs = append(attrs, slog.String("mutation_id", req.MutationID), slog.Int("operation_count", len(req.Operations)))
+		attrs = append(attrs, slog.Int("operation_count", len(req.Operations)))
 	}
 	// JSON errors can include input values. Keep only field/type/offset metadata;
 	// AppError.Message is the service's public, safe diagnostic contract.
